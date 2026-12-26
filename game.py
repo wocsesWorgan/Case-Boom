@@ -1,4 +1,5 @@
 """Логика игры без интерфейса. Все монеты игровые."""
+import datetime
 import math
 import random
 
@@ -13,10 +14,10 @@ RARITY = [
 # редкость 8 предметов каждого кейса по порядку
 SLOTS = [0, 0, 0, 1, 1, 2, 3, 4]
 ODDS = [
-    [62, 27, 8, 2.7, 0.3],
-    [68, 22, 7, 2.5, 0.5],
-    [55, 33, 9, 2.7, 0.3],
-    [73, 19, 5, 2.5, 0.5],
+    [59, 28, 9.6, 3, 0.4],
+    [66.5, 23, 7.2, 2.7, 0.6],
+    [52, 34, 10.8, 2.9, 0.3],
+    [70, 20.5, 6, 2.8, 0.7],
 ]
 
 # название коллекции | цена кейса (номер строки = номер узора в skins.png)
@@ -50,23 +51,20 @@ for n, line in enumerate(RAW.strip().splitlines()):
     name, price = line.split("|")
     CASES.append({
         "name": name, "price": int(price), "level": n + 1,
-        "odds": ODDS[n % len(ODDS)], "xp": 25 + 5 * n, "knife": False,
+        "odds": ODDS[n % len(ODDS)],
         "items": [f"{weapon} «{name}»" for weapon in WEAPONS],
     })
 
-# ножевые кейсы: все 8 предметов это ножи (картинки в knives.png).
-# Добавляются только в конец: сохранения помнят номера кейсов.
-KNIVES = ["Бабочка", "Керамбит", "Танто", "Боуи",
-          "Штык-нож", "Кукри", "Тесак", "Катана"]
-FIRST_KNIFE = len(CASES)
-for n, (name, price, need, xp) in enumerate((
-        ("Рубин", 500, 2, 30), ("Сапфир", 1200, 4, 40),
-        ("Изумрудный клык", 2500, 6, 50), ("Градиент", 6000, 9, 70),
-        ("Тигриный зуб", 14000, 12, 90), ("Чёрный жемчуг", 30000, 16, 120))):
+# ножевые кейсы идут после обычных (картинки в knives.png)
+KNIFE0 = len(CASES)
+KNIVES = ["Складной нож", "Штык-нож", "Тесак", "Охотничий нож",
+          "Кинжал", "Керамбит", "Бабочка", "Катана"]
+for n, (name, price, need) in enumerate((
+        ("Неоновые клинки", 1000, 3), ("Огненные клинки", 4000, 6),
+        ("Звёздные клинки", 12000, 10), ("Золотые клинки", 30000, 15))):
     CASES.append({
-        "name": name, "price": price, "level": need,
-        "odds": ODDS[n % len(ODDS)], "xp": xp, "knife": True,
-        "items": [f"{knife} «{name}»" for knife in KNIVES],
+        "name": name, "price": price, "level": need, "odds": ODDS[n],
+        "items": [f"{knife} · {name.split()[0]}" for knife in KNIVES],
     })
 
 # ключ, название, что считаем, сколько нужно, награда
@@ -89,7 +87,7 @@ ICONS = {"cases": "1f4e6", "mines": "1f4a3", "battle": "2694",
          "menu": "1f3e0", "coin": "1fa99", "gem": "1f48e", "bomb": "1f4a3",
          "lock": "1f512", "school": "1f393", "sound": "1f50a",
          "mute": "1f507", "gift": "1f381", "trophy": "1f3c6",
-         "boom": "1f4a5", "upgrade": "2b06", "click": "1f446", "fire": "1f525"}
+         "boom": "1f4a5", "upgrade": "2b06", "quests": "1f4dc", "click": "1f446", "fire": "1f525"}
 
 
 def codes():
@@ -99,18 +97,16 @@ def codes():
 def new_state():
     return {"coins": 1000, "inventory": [], "xp": 0, "opened": 0,
             "clicks": 0, "upgrades": 0, "contracts": 0, "power": 1,
-            "miner": 0, "found": [], "done": [], "bonus_day": "", "music": True,
+            "miner": 0, "found": [], "done": [], "bonus_day": "",
             "streak": 0, "tutorial": False, "sound": True,
-            "mine_wins": 0, "battle_wins": 0, "mines": None}
+            "mine_wins": 0, "battle_wins": 0, "mines": None,
+            "free": 3, "tickets": 0, "pity": {}, "history": [], "sold": 0,
+            "sets": [], "fast": False, "season": -1, "points": 0, "tier": 0,
+            "day": "", "base": {}, "week": "", "week_base": 0, "claimed": []}
 
 
 def level(s):
     return 1 + s["xp"] // 100
-
-
-def unlocked(s):
-    """Номера кейсов, доступных на текущем уровне."""
-    return [n for n, c in enumerate(CASES) if level(s) >= c["level"]]
 
 
 def name_of(item):
@@ -125,38 +121,69 @@ def value(item):
     return int(CASES[item[0]]["price"] * RARITY[rarity_of(item)][2])
 
 
-def random_item(case, rarity):
-    return [case, random.choice(
-        [i for i, r in enumerate(SLOTS) if r == rarity])]
-
-
-def give(s, item):
-    """Кладёт предмет в инвентарь и отмечает его в коллекции."""
-    s["inventory"].append(item)
+def remember(s, item):
+    """Заносит выпавший предмет в коллекцию и историю."""
     key = f"{item[0]}:{item[1]}"
     if key not in s["found"]:
         s["found"].append(key)
-    return item
+    s["history"] = ([list(item)] + s["history"])[:30]
 
 
 def add_item(s, case, rarity):
-    return give(s, random_item(case, rarity))
+    item = [case, random.choice(
+        [i for i, r in enumerate(SLOTS) if r == rarity])]
+    s["inventory"].append(item)
+    remember(s, item)
+    return item
 
 
 def roll_rarity(case):
     return random.choices(range(5), weights=CASES[case]["odds"])[0]
 
 
-def open_case(s, n):
+def rtp(n):
+    """Средняя отдача кейса без учёта гаранта (1.0 это вся цена)."""
+    return sum(o / 100 * RARITY[r][2] for r, o in enumerate(CASES[n]["odds"]))
+
+
+PITY = 5
+
+
+def season_case(s):
+    return KNIFE0 + max(s["season"], 0) % 4
+
+
+def cost(s, n):
+    """Сколько сейчас стоит открыть кейс (бесплатные попытки и ключи)."""
+    if n == 0 and s["free"] > 0:
+        return 0
+    if n == season_case(s) and s["tickets"] > 0:
+        return 0
+    return CASES[n]["price"]
+
+
+def open_case(s, n, gifts=True):
+    """gifts=False для батла: без бесплатных попыток, ключей и гаранта."""
     case = CASES[n]
-    if level(s) < case["level"] or s["coins"] < case["price"]:
+    price = cost(s, n) if gifts else case["price"]
+    if price and (level(s) < case["level"] or s["coins"] < price):
         return None
-    s["coins"] -= case["price"]
+    if not price:
+        s["free" if n == 0 else "tickets"] -= 1
+    s["coins"] -= price
     s["opened"] += 1
     before = level(s)
-    s["xp"] += case["xp"]
+    s["xp"] += 25 + 5 * min(n, KNIFE0)
     s["coins"] += 100 * (level(s) - before)
-    return add_item(s, n, roll_rarity(n))
+    rarity = roll_rarity(n)
+    if gifts:
+        lost = s["pity"].get(str(n), 0)
+        if lost >= PITY:
+            rarity, lost = max(rarity, 1), 0
+        else:
+            lost = lost + 1 if rarity < 2 else 0
+        s["pity"][str(n)] = lost
+    return add_item(s, n, rarity)
 
 
 def sell(s, item):
@@ -164,6 +191,7 @@ def sell(s, item):
         return 0
     s["inventory"].remove(item)
     s["coins"] += value(item)
+    s["sold"] += 1
     return value(item)
 
 
@@ -220,13 +248,24 @@ def buy(s, what):
     return True
 
 
+# награды за 7 дней входа подряд (умножаются на уровень)
+LADDER = [200, 300, 400, 500, 700, 900, 1500]
+
+
 def daily_bonus(s, today, yesterday):
+    """Пропуск дня не обнуляет серию, а опускает на две ступени."""
     if s["bonus_day"] == today:
         return 0
-    s["streak"] = s["streak"] + 1 if s["bonus_day"] == yesterday else 1
+    if s["bonus_day"] == yesterday:
+        s["streak"] += 1
+    else:
+        s["streak"] = max(1, s["streak"] - 2)
     s["bonus_day"] = today
-    reward = 200 * min(s["streak"], 7) * level(s)
+    step = (s["streak"] - 1) % 7
+    reward = LADDER[step] * level(s)
     s["coins"] += reward
+    if step == 6:
+        s["tickets"] += 1
     return reward
 
 
@@ -297,10 +336,11 @@ def battle(s, n):
     case = CASES[n]
     if level(s) < case["level"] or s["coins"] < case["price"]:
         return None
-    mine = open_case(s, n)
-    bot = random_item(n, roll_rarity(n))
+    mine = open_case(s, n, gifts=False)
+    rolled = roll_rarity(n)
+    bot = [n, random.choice([i for i, r in enumerate(SLOTS) if r == rolled])]
     if value(mine) > value(bot):
-        give(s, bot)
+        s["inventory"].append(bot)
         s["battle_wins"] += 1
         result = "win"
     elif value(mine) < value(bot):
@@ -336,6 +376,104 @@ def upgrader(s, stake, target):
     roll = random.random()
     won = roll < chance
     if won:
-        give(s, list(target))
+        s["inventory"].append(list(target))
         s["upgrades"] += 1
+        remember(s, target)
     return won, roll
+
+
+# ---------- крафт: два одинаковых в один получше ----------
+def craft_chance(item):
+    r = rarity_of(item)
+    if r >= 4:
+        return 0
+    low, high = RARITY[r][2], RARITY[r + 1][2]
+    return 0.9 * low / (high - low)
+
+
+def craft(s, item):
+    """None: нельзя. При неудаче пропадает только один из двух."""
+    chance = craft_chance(item)
+    if not chance or s["inventory"].count(item) < 2:
+        return None
+    s["inventory"].remove(item)
+    if random.random() >= chance:
+        return False
+    s["inventory"].remove(item)
+    return add_item(s, item[0], rarity_of(item) + 1)
+
+
+# ---------- сезон и задания ----------
+SEASONS = ["Неоновый", "Огненный", "Звёздный", "Золотой"]
+SEASON_DAYS = 28
+# очки сезона, монеты, ключи от ножевого кейса
+TIERS = [(100, 1000, 0), (250, 0, 1), (500, 5000, 0), (900, 0, 2),
+         (1500, 20000, 3)]
+# ключ, задание, что считаем, сколько нужно, очки
+QUESTS = [("open", "Открой 5 кейсов", "opened", 5, 40),
+          ("win", "Победи 3 раза: мины, батл, апгрейд", "wins", 3, 40),
+          ("sell", "Продай 2 скина", "sold", 2, 40)]
+WEEKLY = ("week", "За неделю открой 50 кейсов", "opened", 50, 200)
+
+
+def counter(s, key):
+    if key == "wins":
+        return s["mine_wins"] + s["battle_wins"] + s["upgrades"]
+    return s[key]
+
+
+def refresh(s, today):
+    """Новый сезон, день и неделя сбрасывают свои счётчики."""
+    season = (today - datetime.date(2026, 1, 1)).days // SEASON_DAYS
+    if season != s["season"]:
+        s["season"], s["points"], s["tier"] = season, 0, 0
+    if s["day"] != str(today):
+        s["day"] = str(today)
+        s["base"] = {q[0]: counter(s, q[2]) for q in QUESTS}
+        s["claimed"] = [c for c in s["claimed"] if c == "week"]
+    week = "%d-%d" % today.isocalendar()[:2]
+    if s["week"] != week:
+        s["week"], s["week_base"] = week, s["opened"]
+        s["claimed"] = [c for c in s["claimed"] if c != "week"]
+
+
+def days_left(today):
+    return SEASON_DAYS - (today - datetime.date(2026, 1, 1)).days % SEASON_DAYS
+
+
+def multiplier(s, today):
+    """Очки растут за серию входов, в выходные ещё вдвое."""
+    return (1 + 0.1 * min(s["streak"], 7)) * (2 if today.weekday() >= 5 else 1)
+
+
+def quest_progress(s, quest):
+    key, _, stat, need, _ = quest
+    base = s["week_base"] if key == "week" else s["base"].get(key, 0)
+    return min(need, counter(s, stat) - base)
+
+
+def check_all(s, today):
+    """Достижения, задания, сезон и наборы. Возвращает, что получено."""
+    refresh(s, today)
+    new = check_achievements(s)
+    for quest in QUESTS + [WEEKLY]:
+        key, title, _, need, points = quest
+        if key not in s["claimed"] and quest_progress(s, quest) >= need:
+            s["claimed"].append(key)
+            got = int(points * multiplier(s, today))
+            s["points"] += got
+            new.append(f"Задание выполнено: +{got} очков")
+    while s["tier"] < len(TIERS) and s["points"] >= TIERS[s["tier"]][0]:
+        _, coins, keys = TIERS[s["tier"]]
+        s["tier"] += 1
+        s["coins"] += coins
+        s["tickets"] += keys
+        new.append(f"Сезон, ступень {s['tier']}: "
+                   + (f"+{coins} монет" if coins else f"+{keys} ключ(а)"))
+    for n, case in enumerate(CASES):
+        if n not in s["sets"] and all(f"{n}:{i}" in s["found"]
+                                      for i in range(8)):
+            s["sets"].append(n)
+            s["coins"] += case["price"] * 5
+            new.append(f"Набор «{case['name']}» собран: +{case['price'] * 5}")
+    return new

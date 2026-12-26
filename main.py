@@ -13,8 +13,7 @@ from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
 from kivy.core.text import LabelBase
 from kivy.core.window import Window
-from kivy.graphics import (Color, Ellipse, Line, PopMatrix, PushMatrix,
-                           Rectangle, RoundedRectangle, Rotate, Triangle)
+from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.graphics.texture import Texture
 from kivy.metrics import dp, sp
 from kivy.properties import NumericProperty
@@ -38,13 +37,9 @@ def local(*parts):
     return os.path.join(HERE, *parts)
 
 
-FONTS = {}
-for _name, _file in (("Roboto", "font.ttf"), ("Title", "title.ttf"),
-                     ("Speech", "speech.ttf")):
-    if os.path.exists(local(_file)):
-        LabelBase.register(_name, fn_regular=local(_file),
-                           fn_bold=local(_file))
-        FONTS[_name] = _name
+if os.path.exists(local("font.ttf")):
+    LabelBase.register("Roboto", fn_regular=local("font.ttf"),
+                       fn_bold=local("font.ttf"))
 
 
 def rgb(code, a=1):
@@ -63,9 +58,10 @@ PANEL = rgb("241a4a")
 DIM = rgb("2a2a3a")
 
 TUTORIAL = [
-    ("menu", "Привет! Я Воксес, твой инструктор. Покажу, что тут к чему."),
-    ("cases", "Тут кейсы со скинами и 6 ножевых. Новые открываются "
-              "с уровнем."),
+    ("menu", "Привет! Я Воксес. Начни с бесплатного кейса, а я покажу, "
+             "что тут к чему."),
+    ("quests", "Задания дают очки сезона, за очки монеты и ключи от ножей."),
+    ("cases", "Тут 20 кейсов со скинами. Новые открываются с уровнем."),
     ("case", "Внутри видно все скины и шансы. Жми «Открыть»."),
     ("mines", "Мины: выбери ставку и открывай клетки. Забери выигрыш "
               "раньше, чем попадёшь на мину."),
@@ -77,41 +73,38 @@ TUTORIAL = [
     ("menu", "Монеты только игровые. Удачи!"),
 ]
 
-_sheets = {}
+_sheet = None
 
 
-def cell(col, row, name="skins.png"):
-    """Кусок общей картинки (клетка 256x128)."""
-    if name not in _sheets:
-        _sheets[name] = CoreImage(local(name)).texture
-    sheet = _sheets[name]
-    return sheet.get_region(col * 256, sheet.height - (row + 1) * 128,
-                            256, 128)
+def cell(col, row):
+    """Кусок общей картинки со скинами (клетка 256x128)."""
+    global _sheet
+    if _sheet is None:
+        _sheet = CoreImage(local("skins.png")).texture
+    return _sheet.get_region(col * 256, _sheet.height - (row + 1) * 128,
+                             256, 128)
 
 
-# порядок значков в icons.png (4 в ряд, клетка 256x256)
-ICON_ORDER = ("cases mines battle items earn profile menu coin gem school "
-              "sound mute boom upgrade click bomb").split()
+_knives = None
 
 
-def square(col, row):
-    """Один значок из общей картинки."""
-    if "icons.png" not in _sheets:
-        _sheets["icons.png"] = CoreImage(local("icons.png")).texture
-    sheet = _sheets["icons.png"]
-    return sheet.get_region(col * 256, sheet.height - (row + 1) * 256,
-                            256, 256)
+def knife_cell(col, row):
+    global _knives
+    if _knives is None:
+        _knives = CoreImage(local("knives.png")).texture
+    return _knives.get_region(col * 256, _knives.height - (row + 1) * 128,
+                              256, 128)
 
 
 def skin_texture(item):
-    if game.CASES[item[0]]["knife"]:
-        return cell(item[1], item[0] - game.FIRST_KNIFE, "knives.png")
+    if item[0] >= game.KNIFE0:
+        return knife_cell(item[1], item[0] - game.KNIFE0)
     return cell(item[1], item[0])
 
 
 def crate_texture(case):
-    if game.CASES[case]["knife"]:
-        return cell(case - game.FIRST_KNIFE, 6, "knives.png")
+    if case >= game.KNIFE0:
+        return knife_cell(case - game.KNIFE0, 4)
     return cell(case % 8, 20 + case // 8)
 
 
@@ -135,12 +128,8 @@ def gradient(top, bottom):
     return texture
 
 
-def text(value, size=16, height=None, color=(1, 1, 1, 1), outline=1.5,
-         font=None):
-    # крупные надписи пишем заголовочным шрифтом
-    font = font or ("Title" if size >= 17 else "Roboto")
+def text(value, size=16, height=None, color=(1, 1, 1, 1), outline=1.5):
     label = Label(text=value, font_size=sp(size), halign="center",
-                  font_name=FONTS.get(font, "Roboto"),
                   valign="middle", color=color, outline_width=int(dp(outline)),
                   outline_color=(0, 0, 0, 1))
     if height:
@@ -151,11 +140,6 @@ def text(value, size=16, height=None, color=(1, 1, 1, 1), outline=1.5,
 
 
 def emoji(name, size=36):
-    if name in ICON_ORDER and os.path.exists(local("icons.png")):
-        n = ICON_ORDER.index(name)
-        return Image(texture=square(n % 4, n // 4), size_hint=(None, None),
-                     size=(dp(size), dp(size)), fit_mode="contain",
-                     pos_hint={"center_x": 0.5, "center_y": 0.5})
     path = local("assets", game.ICONS[name] + ".png")
     if not os.path.exists(path):
         return Widget(size_hint=(None, None), size=(dp(size), dp(size)))
@@ -168,58 +152,40 @@ def picture(texture, **kw):
     return Image(texture=texture, fit_mode="contain", **kw)
 
 
-_shade = None
-
-
-def shade():
-    """Мягкий градиент для плиток: сверху светлее."""
-    global _shade
-    if _shade is None:
-        _shade = gradient((1, 1, 1), (0.68, 0.68, 0.72))
-    return _shade
-
-
 class Card(ButtonBehavior, BoxLayout):
     """Цветная скруглённая плитка с рамкой, на неё можно нажимать."""
 
-    def __init__(self, color=PANEL, border=None, action=None, sound="tap",
-                 **kw):
+    def __init__(self, color=PANEL, border=None, action=None, **kw):
         kw.setdefault("padding", dp(6))
         kw.setdefault("orientation", "vertical")
         super().__init__(**kw)
         self.color = color
         self.border = border
         self.action = action
-        self.sound = sound
         self.bind(pos=self.paint, size=self.paint, state=self.paint)
 
     def paint(self, *_):
         r = dp(16)
-        down = self.state == "down" and self.action
-        lip = dp(1) if down else dp(5)
-        c = list(self.color)
-        edge = [v * 0.5 for v in c[:3]] + [c[3]]
-        face = (self.x, self.y + lip)
-        size = (self.width, self.height - lip - (dp(4) if down else 0))
+        k = 0.7 if self.state == "down" and self.action else 1
+        c = [v * k for v in self.color[:3]] + [self.color[3]]
         self.canvas.before.clear()
         with self.canvas.before:
-            Color(0, 0, 0, 0.35)
+            Color(0, 0, 0, 0.45)
             RoundedRectangle(pos=(self.x, self.y - dp(3)), size=self.size,
                              radius=[r])
-            Color(*edge)
-            RoundedRectangle(pos=self.pos, size=(self.width, size[1] + lip),
-                             radius=[r])
             Color(*c)
-            RoundedRectangle(pos=face, size=size, radius=[r],
-                             texture=shade())
-            Color(*(self.border or (1, 1, 1, 0.18)))
-            Line(rounded_rectangle=(face[0], face[1], size[0], size[1], r),
-                 width=dp(1.5) if self.border else dp(1))
+            RoundedRectangle(pos=self.pos, size=self.size, radius=[r])
+            Color(1, 1, 1, 0.12)
+            RoundedRectangle(pos=(self.x + dp(4), self.y + self.height * 0.52),
+                             size=(self.width - dp(8),
+                                   self.height * 0.48 - dp(4)),
+                             radius=[r - dp(4)])
+            Color(*(self.border or (1, 1, 1, 0.25)))
+            Line(rounded_rectangle=(self.x, self.y, self.width, self.height, r),
+                 width=dp(1.6) if self.border else dp(1))
 
     def on_release(self):
         if self.action:
-            if self.sound:
-                App.get_running_app().play(self.sound)
             self.action()
 
 
@@ -265,112 +231,14 @@ class Bar(Widget):
                              radius=[self.height / 2])
 
 
-class Rays(Widget):
-    """Вращающиеся лучи за главной картинкой."""
-
-    def __init__(self, color=GOLD, alpha=0.13, **kw):
-        super().__init__(**kw)
-        self.tint = color[:3] + (alpha,)
-        self.turn = None
-        self.shown = False
-        self.bind(pos=self.paint, size=self.paint)
-        self.event = Clock.schedule_interval(self.spin, 1 / 30)
-
-    def paint(self, *_):
-        x, y = self.center
-        r = min(self.width, self.height) * 0.62
-        self.canvas.clear()
-        with self.canvas:
-            PushMatrix()
-            self.turn = Rotate(origin=(x, y), angle=0)
-            Color(*self.tint)
-            for n in range(12):
-                a, b = math.radians(n * 30), math.radians(n * 30 + 13)
-                Triangle(points=[x, y, x + r * math.cos(a), y + r * math.sin(a),
-                                 x + r * math.cos(b), y + r * math.sin(b)])
-            PopMatrix()
-
-    def spin(self, dt):
-        # после ухода с экрана останавливаем таймер
-        if self.get_root_window() is None:
-            return not self.shown
-        self.shown = True
-        if self.turn:
-            self.turn.angle = (self.turn.angle + dt * 18) % 360
-        return True
-
-
-class Sparks(Widget):
-    """Медленно летящие огоньки на фоне."""
-
-    def __init__(self, count=28, **kw):
-        super().__init__(**kw)
-        self.dots = []
-        with self.canvas:
-            for _ in range(count):
-                color = random.choice((GOLD, CYAN, PINK))
-                Color(*color[:3], random.uniform(0.12, 0.4))
-                size = dp(random.uniform(3, 8))
-                self.dots.append([Ellipse(size=(size, size), pos=(-99, -99)),
-                                  random.random(), random.random(),
-                                  random.uniform(0.02, 0.08)])
-        Clock.schedule_interval(self.move, 1 / 30)
-
-    def move(self, dt):
-        for dot in self.dots:
-            shape, x, y, speed = dot
-            dot[2] = (y + speed * dt) % 1
-            shape.pos = (self.x + x * self.width, self.y + dot[2] * self.height)
-
-
-class Showcase(Image):
-    """Витрина на главном экране: ножи сменяют друг друга."""
-
-    def __init__(self, **kw):
-        self.number = random.randrange(48)
-        super().__init__(texture=self.knife(), fit_mode="contain", **kw)
-        self.shown = False
-        Clock.schedule_interval(self.change, 1.8)
-
-    def knife(self):
-        return cell(self.number % 8, self.number // 8, "knives.png")
-
-    def change(self, _):
-        if self.get_root_window() is None:
-            return not self.shown
-        self.shown = True
-
-        def swap(*_):
-            self.number = (self.number + 9) % 48
-            self.texture = self.knife()
-            Animation(opacity=1, duration=0.25).start(self)
-
-        fade = Animation(opacity=0, duration=0.25)
-        fade.bind(on_complete=swap)
-        fade.start(self)
-        return True
-
-
-def pulse(widget, size):
-    """Плавное «дыхание» надписи."""
-    anim = (Animation(font_size=sp(size + 4), duration=0.8, t="in_out_sine")
-            + Animation(font_size=sp(size), duration=0.8, t="in_out_sine"))
-    anim.repeat = True
-    anim.start(widget)
-
-
 class Roulette(StencilView):
     """Лента скинов, которая прокручивается и встаёт на выигрыше."""
     offset = NumericProperty(0)
     WIN = 34
-    START = 3
     STEP = 140
 
     def __init__(self, case, **kw):
-        kw.setdefault("offset", self.START * dp(self.STEP))
         super().__init__(size_hint_y=None, height=dp(104), **kw)
-        self.case = case
-        self.spun = False
         self.strip = [self.random_item(case) for _ in range(40)]
         self.last = -1
         self.on_step = None
@@ -378,7 +246,9 @@ class Roulette(StencilView):
 
     @staticmethod
     def random_item(case):
-        return game.random_item(case, game.roll_rarity(case))
+        r = game.roll_rarity(case)
+        return [case, random.choice(
+            [i for i, x in enumerate(game.SLOTS) if x == r])]
 
     def draw(self, *_):
         step = dp(self.STEP)
@@ -410,17 +280,9 @@ class Roulette(StencilView):
             if self.on_step:
                 self.on_step()
 
-    def run(self, prize, finished):
-        if self.spun:
-            # перематываем в начало, сохраняя то, что сейчас на экране
-            shown = self.strip[self.WIN - self.START:self.WIN + self.START + 1]
-            self.strip = [self.random_item(self.case) for _ in range(40)]
-            self.strip[:len(shown)] = shown
-            self.offset = self.START * dp(self.STEP)
-            self.last = self.START
-        self.spun = True
+    def run(self, prize, finished, duration=3.0):
         self.strip[self.WIN] = prize
-        animation = Animation(offset=self.WIN * dp(self.STEP), duration=4.5,
+        animation = Animation(offset=self.WIN * dp(self.STEP), duration=duration,
                               t="out_quart")
         animation.bind(on_complete=lambda *_: finished())
         animation.start(self)
@@ -455,36 +317,8 @@ class Wheel(Widget):
                          y + (r + dp(13)) * math.cos(a)], width=dp(3))
 
 
-class Mascot(Widget):
-    """Инструктор: вылетает снизу и встаёт всегда на одно и то же место."""
-    pop = NumericProperty(0)
-
-    def __init__(self, path, **kw):
-        super().__init__(**kw)
-        self.picture = CoreImage(path).texture
-        self.bind(pos=self.paint, size=self.paint, pop=self.paint)
-
-    def paint(self, *_):
-        ratio = self.picture.width / self.picture.height
-        height = min(self.height, self.width / ratio)
-        k = 0.4 + 0.6 * self.pop
-        w, h = height * ratio * k, height * k
-        self.canvas.clear()
-        with self.canvas:
-            Color(1, 1, 1, max(0, min(1, self.pop * 1.5)))
-            RoundedRectangle(
-                texture=self.picture, size=(w, h), radius=[dp(18)],
-                pos=(self.center_x - w / 2,
-                     self.y - (1 - self.pop) * self.height))
-
-    def fly(self):
-        Animation.cancel_all(self, "pop")
-        self.pop = 0
-        Animation(pop=1, duration=0.55, t="out_back").start(self)
-
-
 class Loading(FloatLayout):
-    """Стартовый экран: загрузка, потом кнопка «Играть»."""
+    """Экран загрузки с полосой."""
 
     def __init__(self, finished, **kw):
         super().__init__(**kw)
@@ -492,36 +326,26 @@ class Loading(FloatLayout):
             Color(1, 1, 1, 1)
             back = Rectangle(texture=gradient(rgb("3a1478"), rgb("0a0618")))
         self.bind(size=lambda w, s: setattr(back, "size", s))
-        self.add_widget(Rays(alpha=0.1))
-        self.add_widget(Sparks(40))
         box = BoxLayout(orientation="vertical", padding=dp(30),
-                        spacing=dp(12), size_hint=(1, 0.82),
+                        spacing=dp(12), size_hint=(1, 0.75),
                         pos_hint={"center_x": 0.5, "center_y": 0.5})
-        title = text("КЕЙС БУМ", 48, 74, GOLD, 3)
-        box.add_widget(title)
-        pulse(title, 48)
         box.add_widget(picture(crate_texture(10)))
-        box.add_widget(Showcase(size_hint_y=None, height=dp(110)))
-        self.bottom = BoxLayout(orientation="vertical", spacing=dp(10),
-                                size_hint_y=None, height=dp(74))
-        self.status = text("Точим ножи...", 16, 30, CYAN)
+        box.add_widget(text("КЕЙС БУМ", 46, 70, GOLD, 3))
+        self.status = text("Загружаем скины...", 16, 30, CYAN)
+        box.add_widget(self.status)
         bar = Bar(PINK, size_hint_y=None, height=dp(18))
-        self.bottom.add_widget(self.status)
-        self.bottom.add_widget(bar)
-        box.add_widget(self.bottom)
+        box.add_widget(bar)
         box.add_widget(text("@Eclipse_cfg", 14, 30, (1, 1, 1, 0.6)))
         self.add_widget(box)
-        self.finished = finished
-        fill = Animation(value=1, duration=2.2, t="in_out_sine")
-        fill.bind(on_complete=lambda *_: self.ready())
+        for delay, words in ((1.0, "Точим ножи..."),
+                             (2.0, "Расставляем мины...")):
+            Clock.schedule_once(
+                lambda _, w=words: setattr(self.status, "text", w), delay)
+        fill = Animation(value=1, duration=3, t="in_out_sine")
+        fill.bind(on_complete=lambda *_: finished())
         fill.start(bar)
 
-    def ready(self):
-        self.bottom.clear_widgets()
-        self.bottom.add_widget(button("ИГРАТЬ", self.finished, GREEN, 70, 28))
-
     def on_touch_down(self, touch):
-        super().on_touch_down(touch)
         return True
 
 
@@ -544,14 +368,13 @@ class CaseGame(App):
         self.last_field = None
         self.guide = None
         self.sounds = self.make_sounds()
-        self.shown_level = game.level(self.state)
+        game.refresh(self.state, datetime.date.today())
 
         base = FloatLayout()
         with base.canvas.before:
             Color(1, 1, 1, 1)
             back = Rectangle(texture=gradient(rgb("2b1263"), rgb("080512")))
         base.bind(size=lambda w, s: setattr(back, "size", s))
-        base.add_widget(Sparks())
 
         root = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
         top = row(height=46)
@@ -569,13 +392,7 @@ class CaseGame(App):
         top.add_widget(lvl)
         self.info = text("", 15, 42, GOLD)
         self.content = BoxLayout(orientation="vertical", spacing=dp(8))
-        nav = row(height=72)
-        nav.padding = dp(5)
-        with nav.canvas.before:
-            Color(0, 0, 0, 0.4)
-            plate = RoundedRectangle(radius=[dp(22)])
-        nav.bind(pos=lambda w, v: setattr(plate, "pos", v),
-                 size=lambda w, v: setattr(plate, "size", v))
+        nav = self.nav = row(height=62)
         self.tabs = {}
         for title, page in (("Меню", "menu"), ("Кейсы", "cases"),
                             ("Апгрейд", "upgrade"), ("Мины", "mines"),
@@ -602,78 +419,25 @@ class CaseGame(App):
     def loaded(self, base, splash):
         base.remove_widget(splash)
         self.loading = False
-        self.play_music()
         if not self.state["tutorial"]:
             self.start_tutorial()
 
     # ---------- общее ----------
     def make_sounds(self):
-        """Все звуки и музыка синтезируются сами, файлы не нужны."""
-        rate = 22050
-
-        def tone(freq, length, volume=0.3, slide=1.0, noise=0.0):
-            count = int(rate * length)
-            phase, out = 0.0, []
-            for i in range(count):
-                k = i / count
-                phase += 2 * math.pi * freq * slide ** k / rate
-                wave_ = math.sin(phase) + 0.3 * math.sin(2 * phase)
-                wave_ = wave_ * (1 - noise) + random.uniform(-1, 1) * noise
-                env = min(1, i / 120) * (1 - k) ** 2
-                out.append(volume * env * wave_)
-            return out
-
-        def chord(*notes, length=0.12, last=0.4):
-            out = []
-            for n, f in enumerate(notes):
-                out += tone(f, last if n == len(notes) - 1 else length)
-            return out
-
-        def music():
-            step = int(rate * 0.25)
-            out = [0.0] * (step * 32)
-            roots = (220.0, 174.6, 261.6, 196.0)
-            tune = (1, 1.5, 2, 1.5, 2.4, 2, 1.5, 2)
-            for bar, root in enumerate(roots):
-                for n, k in enumerate(tune):
-                    start = (bar * 8 + n) * step
-                    for i, v in enumerate(tone(root * k, 0.25, 0.16)):
-                        out[start + i] += v
-                    if n % 4 == 0:
-                        for i, v in enumerate(tone(root / 2, 0.5, 0.22)):
-                            out[start + i] += v
-            return out
-
-        makers = {
-            "tap": lambda: tone(520, 0.06, 0.22, 1.5),
-            "tick": lambda: tone(900, 0.03, 0.25, 0.7, 0.25),
-            "open": lambda: tone(160, 0.45, 0.35, 5, 0.15),
-            "win": lambda: chord(523, 659, 784),
-            "epic": lambda: chord(523, 659, 784, 1047, 784, 1319, last=0.7),
-            "fail": lambda: tone(260, 0.5, 0.35, 0.35),
-            "gem": lambda: chord(1319, 1760, length=0.05, last=0.18),
-            "boom": lambda: tone(90, 0.7, 0.6, 0.4, 0.7),
-            "coin": lambda: chord(988, 1319, length=0.04, last=0.12),
-            "spin": lambda: tone(220, 0.8, 0.22, 3.5),
-            "level": lambda: chord(392, 523, 659, 784, 1047, last=0.6),
-            "pop": lambda: tone(280, 0.16, 0.35, 3),
-            "music": music,
-        }
         sounds = {}
-        for name, make in makers.items():
-            path = os.path.join(self.user_data_dir, f"s2_{name}.wav")
-            if not os.path.exists(path):
-                data = [int(32000 * max(-1, min(1, v))) for v in make()]
-                with wave.open(path + ".tmp", "wb") as f:
-                    f.setnchannels(1)
-                    f.setsampwidth(2)
-                    f.setframerate(rate)
-                    f.writeframes(struct.pack(f"<{len(data)}h", *data))
-                os.replace(path + ".tmp", path)
+        for name, freq, length in (("tick", 700, 0.04), ("win", 1100, 0.35),
+                                   ("fail", 180, 0.35), ("gem", 1500, 0.1)):
+            path = os.path.join(self.user_data_dir, name + ".wav")
+            with wave.open(path, "wb") as f:
+                f.setnchannels(1)
+                f.setsampwidth(2)
+                f.setframerate(22050)
+                count = int(22050 * length)
+                f.writeframes(b"".join(struct.pack(
+                    "<h", int(9000 * (1 - i / count)
+                              * math.sin(2 * math.pi * freq * i / 22050)))
+                    for i in range(count)))
             sounds[name] = SoundLoader.load(path)
-        if sounds["music"]:
-            sounds["music"].loop = True
-            sounds["music"].volume = 0.3
         return sounds
 
     def play(self, name):
@@ -682,32 +446,23 @@ class CaseGame(App):
             sound.stop()
             sound.play()
 
-    def play_music(self):
-        music = self.sounds.get("music")
-        if not music:
-            return
-        if self.state["music"] and not self.loading:
-            if music.state != "play":
-                music.play()
-        else:
-            music.stop()
-
     def update_header(self):
         s = self.state
         self.coins.text = str(s["coins"])
         self.level.text = f"Уровень {game.level(s)}  ·  {s['xp'] % 100}/100"
-        if game.level(s) > self.shown_level and not self.busy:
-            self.shown_level = game.level(s)
-            self.play("level")
         self.xp.value = s["xp"] % 100 / 100
 
     def done(self, message):
-        new = game.check_achievements(self.state)
+        new = self.rewards()
         if new:
-            message += "\nДостижение: " + ", ".join(new)
+            message = (message + "\n" + new).strip()
         self.save()
         self.render()
         self.info.text = message
+
+    def rewards(self):
+        return "\n".join(
+            game.check_all(self.state, datetime.date.today())[:2])
 
     def go(self, page):
         if not self.busy:
@@ -716,11 +471,7 @@ class CaseGame(App):
             self.render()
 
     def on_key(self, window, key, *args):
-        if key != 27 or self.loading:
-            return False
-        if self.guide:
-            return True
-        if self.page == "menu":
+        if key != 27 or self.page == "menu":
             return False
         self.go("cases" if self.page == "case" else "menu")
         return True
@@ -729,8 +480,11 @@ class CaseGame(App):
         self.update_header()
         for page, tab in self.tabs.items():
             tab.color = PURPLE if page == self.page else PANEL
-            tab.border = GOLD if page == self.page else None
             tab.paint()
+        # пока не открыт первый кейс, нижнее меню спрятано
+        fresh = not self.state["opened"] and not self.guide
+        self.nav.opacity = 0 if fresh else 1
+        self.nav.disabled = fresh
         self.content.clear_widgets()
         getattr(self, "page_" + self.page)()
 
@@ -745,36 +499,35 @@ class CaseGame(App):
 
     # ---------- меню и обучение ----------
     def page_menu(self):
+        s = self.state
+        if not s["opened"]:
+            self.page_welcome()
+            return
+        today = datetime.date.today()
+        game.refresh(s, today)
         box = self.scroll()
-        title = text("КЕЙС БУМ", 44, 66, GOLD, 3)
-        box.add_widget(title)
-        pulse(title, 44)
+        box.add_widget(text("КЕЙС БУМ", 40, 58, GOLD, 3))
+        box.add_widget(self.season_card(today))
+        box.add_widget(self.ladder_card(today))
+
+        knife = game.season_case(s)
         hero = Card(color=rgb("3b1d8f"), border=PINK, action=lambda:
-                    self.go("cases"), size_hint_y=None, height=dp(250))
-        stage = FloatLayout()
-        for w in (Rays(), picture(crate_texture(10), size_hint=(0.8, 0.8),
-                                  pos_hint={"center_x": 0.5, "top": 1}),
-                  Showcase(size_hint=(0.75, 0.42),
-                           pos_hint={"center_x": 0.5, "y": 0})):
-            if isinstance(w, Rays):
-                w.pos_hint = {"x": 0, "y": 0}
-            stage.add_widget(w)
-        hero.add_widget(stage)
-        hero.add_widget(text("ОТКРЫТЬ КЕЙСЫ", 26, 42, GOLD, 2))
+                    self.show_case(knife), size_hint_y=None, height=dp(180))
+        hero.add_widget(picture(crate_texture(knife)))
+        hero.add_widget(text(game.CASES[knife]["name"], 22, 30, GOLD, 2))
+        hero.add_widget(text(
+            f"Ключей: {s['tickets']}" if s["tickets"]
+            else f"{game.CASES[knife]['price']} монет  ·  с "
+                 f"{game.CASES[knife]['level']} уровня", 14, 22))
         box.add_widget(hero)
-        if self.state["bonus_day"] != str(datetime.date.today()):
-            box.add_widget(button("ЗАБРАТЬ ЕЖЕДНЕВНЫЙ БОНУС", self.bonus,
-                                  GREEN, 60, 18))
-        knives = Card(color=rgb("7a1030"), border=GOLD, size_hint_y=None,
-                      height=dp(90), orientation="horizontal",
-                      action=lambda: self.go("cases"))
-        knives.add_widget(picture(crate_texture(game.FIRST_KNIFE)))
-        knives.add_widget(text("НОЖЕВЫЕ КЕЙСЫ\n48 ножей", 18, color=GOLD))
-        knives.add_widget(picture(cell(1, 3, "knives.png")))
-        box.add_widget(knives)
-        tiles = grid(2, 96)
-        sound = "sound" if self.state["sound"] else "mute"
+
+        tiles = grid(2, 92)
+        sound = "sound" if s["sound"] else "mute"
+        done = sum(1 for q in game.QUESTS if q[0] in s["claimed"])
         for title, pic, color, action in (
+                ("Кейсы и ножи", "cases", BLUE, lambda: self.go("cases")),
+                (f"Задания {done}/3", "quests", rgb("b0338a"),
+                 lambda: self.go("quests")),
                 ("Апгрейд", "upgrade", rgb("0e8f9c"),
                  lambda: self.go("upgrade")),
                 ("Мины", "mines", RED, lambda: self.go("mines")),
@@ -784,78 +537,128 @@ class CaseGame(App):
                 ("Профиль", "profile", rgb("5a4a9a"),
                  lambda: self.go("profile")),
                 ("Обучение", "school", BLUE, self.start_tutorial),
-                ("Звук: вкл" if self.state["sound"] else "Звук: выкл",
-                 sound, PURPLE, self.toggle_sound),
-                ("Музыка: вкл" if self.state["music"] else "Музыка: выкл",
-                 sound if self.state["music"] else "mute", PINK,
-                 self.toggle_music)):
+                ("Звук", sound, PURPLE, self.toggle_sound)):
             tile = Card(color=color, action=action)
-            tile.add_widget(emoji(pic, 46))
-            tile.add_widget(text(title, 17, 26))
+            tile.add_widget(emoji(pic, 42))
+            tile.add_widget(text(title, 16, 26))
             tiles.add_widget(tile)
         box.add_widget(tiles)
+
+    def page_welcome(self):
+        self.content.add_widget(text("ТВОЙ ПЕРВЫЙ КЕЙС", 30, 60, GOLD, 3))
+        self.content.add_widget(picture(crate_texture(0)))
+        self.content.add_widget(text(
+            f"Бесплатных открытий: {self.state['free']}", 18, 40, CYAN))
+        self.content.add_widget(button(
+            "ОТКРЫТЬ БЕСПЛАТНО", lambda: self.show_case(0), GREEN, 80, 24))
+
+    def season_card(self, today):
+        s = self.state
+        card = Card(color=PANEL, border=CYAN, action=lambda:
+                    self.go("quests"), size_hint_y=None, height=dp(96),
+                    spacing=dp(4), padding=dp(10))
+        goal = (game.TIERS[s["tier"]][0] if s["tier"] < len(game.TIERS)
+                else s["points"] or 1)
+        card.add_widget(text(
+            f"{game.SEASONS[s['season'] % 4]} сезон · осталось "
+            f"{game.days_left(today)} дн.", 16, 26, CYAN))
+        bar = Bar(PINK, size_hint_y=None, height=dp(12))
+        bar.value = s["points"] / goal
+        card.add_widget(bar)
+        event = "  ·  ВЫХОДНЫЕ: очки x2" if today.weekday() >= 5 else ""
+        card.add_widget(text(f"Очки {s['points']}/{goal}{event}", 13, 24))
+        return card
+
+    def ladder_card(self, today):
+        s = self.state
+        ready = s["bonus_day"] != str(today)
+        card = Card(color=rgb("3a2a10"), border=GOLD, size_hint_y=None,
+                    height=dp(130), spacing=dp(6), padding=dp(8))
+        yesterday = str(today - datetime.timedelta(days=1))
+        # какая ступень будет следующей
+        if not ready:
+            taken = (s["streak"] - 1) % 7 + 1
+        elif s["bonus_day"] == yesterday:
+            taken = s["streak"] % 7
+        else:
+            taken = (max(1, s["streak"] - 2) - 1) % 7
+        days = row(height=52)
+        for n, reward in enumerate(game.LADDER):
+            step = Card(color=GREEN if n < taken else
+                        ORANGE if n == taken and ready else DIM, padding=dp(2))
+            step.add_widget(text(f"{n + 1}", 14))
+            step.add_widget(text("ключ" if n == 6 else f"{reward}", 10))
+            days.add_widget(step)
+        card.add_widget(days)
+        card.add_widget(button(
+            "ЗАБРАТЬ БОНУС ДНЯ" if ready else "Бонус получен, жду завтра",
+            self.bonus, GREEN if ready else DIM, 48, 16))
+        return card
+
+    def page_quests(self):
+        s = self.state
+        today = datetime.date.today()
+        game.refresh(s, today)
+        box = self.scroll()
+        box.add_widget(self.season_card(today))
+        box.add_widget(text(
+            f"Множитель очков x{game.multiplier(s, today):.1f}", 16, 30, GOLD))
+        for quest in game.QUESTS + [game.WEEKLY]:
+            key, title, _, need, points = quest
+            have = game.quest_progress(s, quest)
+            done = key in s["claimed"]
+            card = Card(color=GREEN if done else PANEL, size_hint_y=None,
+                        height=dp(70), spacing=dp(4))
+            card.add_widget(text(
+                f"{title}: {'готово' if done else f'{have}/{need}'}"
+                f"  (+{points})", 13))
+            bar = Bar(GOLD, size_hint_y=None, height=dp(8))
+            bar.value = have / need
+            card.add_widget(bar)
+            box.add_widget(card)
+        box.add_widget(text("Награды сезона", 22, 40, GOLD, 2))
+        for n, (points, coins, keys) in enumerate(game.TIERS):
+            reward = f"{coins} монет" if coins else f"ключи от ножей: {keys}"
+            box.add_widget(button(
+                f"{points} очков: {reward}", lambda: None,
+                GREEN if n < s["tier"] else DIM, 44, 14))
 
     def toggle_sound(self):
         self.state["sound"] = not self.state["sound"]
         self.save()
         self.render()
 
-    def toggle_music(self):
-        self.state["music"] = not self.state["music"]
-        self.play_music()
-        self.save()
-        self.render()
-
     def start_tutorial(self):
         if self.busy or self.guide:
             return
-        self.guide = ModalView(size_hint=(0.96, None), height=dp(480),
+        self.guide = ModalView(size_hint=(0.96, None), height=dp(440),
                                pos_hint={"y": 0.02}, auto_dismiss=False,
                                background_color=(0, 0, 0, 0),
                                overlay_color=(0, 0, 0, 0.35))
         self.guide_box = Card(color=rgb("1d1440"), border=GOLD,
                               padding=dp(12), spacing=dp(8))
         self.guide.add_widget(self.guide_box)
-        # окно собирается один раз, дальше меняется только реплика
-        self.mascot = None
-        if os.path.exists(local("voxes.png")):
-            self.mascot = Mascot(local("voxes.png"), size_hint_y=None,
-                                 height=dp(230))
-            self.guide_box.add_widget(self.mascot)
-        self.guide_box.add_widget(text("Воксес", 26, 34, GOLD, 2))
-        bubble = Card(color=rgb("372a75"), padding=dp(10))
-        self.words = text("", 17, font="Speech", outline=1)
-        bubble.add_widget(self.words)
-        self.guide_box.add_widget(bubble)
-        self.next_button = button("Далее", self.next_step, GREEN)
-        self.guide_box.add_widget(row(
-            button("Пропустить", self.end_tutorial, DIM), self.next_button))
         self.show_step(0)
         self.guide.open()
-
-    def next_step(self):
-        if self.guide:
-            self.show_step(self.step + 1)
 
     def show_step(self, n):
         if n >= len(TUTORIAL):
             self.end_tutorial()
             return
-        self.step = n
         page, words = TUTORIAL[n]
         self.go(page)
-        self.words.text = words
-        self.words.opacity = 0
-        Animation(opacity=1, duration=0.35).start(self.words)
-        self.next_button.children[0].text = (
-            "Играть!" if n == len(TUTORIAL) - 1 else "Далее")
-        if self.mascot:
-            self.mascot.fly()
-        self.play("pop")
+        self.guide_box.clear_widgets()
+        if os.path.exists(local("voxes.png")):
+            self.guide_box.add_widget(Image(source=local("voxes.png"),
+                                            fit_mode="contain",
+                                            size_hint_y=None, height=dp(230)))
+        self.guide_box.add_widget(text("Воксес", 26, 34, GOLD, 2))
+        self.guide_box.add_widget(text(words, 16))
+        self.guide_box.add_widget(row(
+            button("Пропустить", self.end_tutorial, DIM),
+            button("Далее", lambda: self.show_step(n + 1), GREEN)))
 
     def end_tutorial(self):
-        if not self.guide:
-            return
         self.guide.dismiss()
         self.guide = None
         self.state["tutorial"] = True
@@ -865,29 +668,27 @@ class CaseGame(App):
     # ---------- кейсы ----------
     def page_cases(self):
         box = self.scroll()
-        for title, knife in (("НОЖЕВЫЕ КЕЙСЫ", True),
-                             ("ОРУЖЕЙНЫЕ КЕЙСЫ", False)):
-            box.add_widget(text(title, 22, 40, GOLD, 2))
-            box.add_widget(self.case_grid(knife))
-
-    def case_grid(self, knife):
-        cards = grid(2, 156)
-        for n, case in enumerate(game.CASES):
-            if case["knife"] != knife:
-                continue
-            locked = game.level(self.state) < case["level"]
-            card = Card(color=DIM if locked else PANEL,
-                        border=None if locked else
-                        game.RARITY[1 + n % 4][1],
-                        action=lambda n=n: self.show_case(n))
-            card.add_widget(picture(crate_texture(n)))
-            card.add_widget(text(case["name"], 16, 24))
-            card.add_widget(text(
-                f"нужен {case['level']} уровень" if locked
-                else f"{case['price']} монет", 14, 22,
-                (0.6, 0.6, 0.7, 1) if locked else GOLD))
-            cards.add_widget(card)
-        return cards
+        knives = range(game.KNIFE0, len(game.CASES))
+        for title, numbers in (("Ножи", knives),
+                               ("Оружие", range(game.KNIFE0))):
+            box.add_widget(text(title, 24, 40, GOLD, 2))
+            cards = grid(2, 156)
+            for n in numbers:
+                case = game.CASES[n]
+                price = game.cost(self.state, n)
+                locked = price and game.level(self.state) < case["level"]
+                card = Card(color=DIM if locked else PANEL,
+                            border=None if locked else
+                            game.RARITY[1 + n % 4][1],
+                            action=lambda n=n: self.show_case(n))
+                card.add_widget(picture(crate_texture(n)))
+                card.add_widget(text(case["name"], 15, 24))
+                card.add_widget(text(
+                    f"нужен {case['level']} уровень" if locked
+                    else f"{price} монет" if price else "БЕСПЛАТНО", 14, 22,
+                    (0.6, 0.6, 0.7, 1) if locked else GOLD))
+                cards.add_widget(card)
+            box.add_widget(cards)
 
     def show_case(self, n):
         self.case = n
@@ -904,12 +705,21 @@ class CaseGame(App):
 
     def page_case(self):
         case = game.CASES[self.case]
+        s = self.state
         self.content.add_widget(text(f"Кейс «{case['name']}»", 24, 36, GOLD, 2))
+        left = game.PITY - s["pity"].get(str(self.case), 0)
+        self.content.add_widget(text(
+            f"Возврат ~{game.rtp(self.case):.0%} · гарант редкого через "
+            f"{max(left, 0) + 1}", 12, 20, CYAN))
         self.roulette = Roulette(self.case)
         self.content.add_widget(self.roulette)
+        price = game.cost(s, self.case)
         self.content.add_widget(row(
-            button(f"ОТКРЫТЬ  {case['price']}", self.open_case, GREEN, 60, 20),
-            button("Батл", lambda: self.go("battle"), ORANGE, 60),
+            button(f"ОТКРЫТЬ  {price}" if price else "ОТКРЫТЬ БЕСПЛАТНО",
+                   self.open_case, GREEN, 60, 18),
+            button("Быстро: да" if s["fast"] else "Быстро: нет",
+                   self.toggle_fast, PURPLE if s["fast"] else DIM, 60, 13),
+            button("Батл", lambda: self.go("battle"), ORANGE, 60, 15),
             height=60))
         box = self.scroll()
         cards = grid(2, 140)
@@ -920,6 +730,12 @@ class CaseGame(App):
             cards.add_widget(self.skin_card(
                 item, f"{game.value(item)} · {chance:.2g}%"))
         box.add_widget(cards)
+
+    def toggle_fast(self):
+        if not self.busy:
+            self.state["fast"] = not self.state["fast"]
+            self.save()
+            self.render()
 
     def open_case(self):
         if self.busy or self.guide:
@@ -932,18 +748,19 @@ class CaseGame(App):
         self.busy = True
         self.update_header()
         self.info.text = "Открываем..."
-        self.play("open")
         self.roulette.on_step = lambda: self.play("tick")
-        self.roulette.run(prize, lambda: self.opened(prize))
+        self.roulette.run(prize, lambda: self.opened(prize),
+                          0.5 if self.state["fast"] else 3.0)
 
     def opened(self, prize):
         self.busy = False
         self.roulette.on_step = None
-        self.play("epic" if game.rarity_of(prize) >= 3 else "win")
-        new = game.check_achievements(self.state)
+        self.play("win")
+        new = self.rewards()
         self.save()
         self.update_header()
-        self.info.text = "Достижение: " + ", ".join(new) if new else ""
+        self.nav.opacity, self.nav.disabled = 1, False
+        self.info.text = new
         self.show_prize(prize)
 
     def popup(self, color, height=380):
@@ -956,27 +773,28 @@ class CaseGame(App):
         return view, box
 
     def show_prize(self, item):
-        view, box = self.popup(rarity_color(item), 420)
+        view, box = self.popup(rarity_color(item))
         rarity = game.RARITY[game.rarity_of(item)]
         box.add_widget(text(rarity[0].upper(), 26, 40, rarity[1], 2))
-        stage = FloatLayout()
-        stage.add_widget(Rays(rarity[1], 0.35, pos_hint={"x": 0, "y": 0}))
-        stage.add_widget(picture(skin_texture(item),
-                                 pos_hint={"x": 0, "y": 0}))
-        box.add_widget(stage)
+        box.add_widget(picture(skin_texture(item)))
         box.add_widget(text(game.name_of(item), 20, 56))
         box.add_widget(text(f"{game.value(item)} монет", 22, 36, GOLD))
 
-        sold = []
-
         def sell():
-            if not sold:
-                sold.append(True)
-                view.dismiss()
-                self.sell(item)
+            view.dismiss()
+            self.sell(item)
 
         box.add_widget(row(button("Продать", sell, RED),
                            button("Забрать", view.dismiss, GREEN)))
+
+        def closed(*_):
+            # на экране кейса обновляем цену и счётчик гаранта
+            if self.page == "case" and not self.busy:
+                words = self.info.text
+                self.render()
+                self.info.text = words
+
+        view.bind(on_dismiss=closed)
         view.open()
 
     # ---------- батл ----------
@@ -998,12 +816,10 @@ class CaseGame(App):
 
     def pick_case(self, step):
         if not self.busy:
-            opened = game.unlocked(self.state)
-            if self.case in opened:
-                at = opened.index(self.case) + step
-            else:
-                at = 0
-            self.case = opened[at % len(opened)]
+            have = game.level(self.state)
+            opened = [n for n, c in enumerate(game.CASES) if c["level"] <= have]
+            at = opened.index(self.case) if self.case in opened else 0
+            self.case = opened[(at + step) % len(opened)]
             self.render()
 
     def fight(self, mine_line, bot_line):
@@ -1018,7 +834,6 @@ class CaseGame(App):
         self.busy = True
         self.update_header()
         self.info.text = "Идёт бой..."
-        self.play("open")
         mine_line.on_step = lambda: self.play("tick")
 
         def finish():
@@ -1028,11 +843,10 @@ class CaseGame(App):
             words = {"win": "ПОБЕДА! Оба скина твои",
                      "lose": "Бот победил, скин уходит ему",
                      "draw": "Ничья, твой скин остаётся у тебя"}[outcome]
-            new = game.check_achievements(self.state)
+            new = self.rewards()
             self.save()
             self.update_header()
-            self.info.text = words + (
-                "\nДостижение: " + ", ".join(new) if new else "")
+            self.info.text = (words + "\n" + new).strip()
 
         mine_line.run(mine, lambda: None)
         bot_line.run(bot, finish)
@@ -1107,7 +921,7 @@ class CaseGame(App):
         result = game.mines_open(self.state, n)
         if result is False:
             self.last_field = snapshot
-            self.play("boom")
+            self.play("fail")
             self.done("БАБАХ! Ставка сгорела")
         elif result:
             self.play("gem")
@@ -1159,33 +973,41 @@ class CaseGame(App):
     def show_item(self, item):
         if self.guide:
             return
-        view, box = self.popup(rarity_color(item))
+        view, box = self.popup(rarity_color(item), 440)
         box.add_widget(text(game.name_of(item), 20, 56))
         box.add_widget(picture(skin_texture(item)))
 
-        used = []
-
         def close_and(action):
-            if not used:
-                used.append(True)
-                view.dismiss()
-                action(item)
+            view.dismiss()
+            action(item)
 
         box.add_widget(button(f"Продать за {game.value(item)}",
                               lambda: close_and(self.sell), RED))
+        chance = game.craft_chance(item)
+        if chance and self.state["inventory"].count(item) >= 2:
+            box.add_widget(button(f"Крафт из двух, шанс {chance:.0%}",
+                                  lambda: close_and(self.craft), ORANGE))
         box.add_widget(button("В апгрейдер",
                               lambda: close_and(self.open_upgrader), PURPLE))
         box.add_widget(button("Закрыть", view.dismiss, DIM))
         view.open()
 
     def sell(self, item):
-        self.play("coin")
         self.done(f"Продано за {game.sell(self.state, item)}")
+
+    def craft(self, item):
+        result = game.craft(self.state, item)
+        if result:
+            self.play("win")
+            self.done("Крафт удался!")
+            self.show_prize(result)
+        elif result is False:
+            self.play("fail")
+            self.done("Не вышло: сгорел один из двух")
 
     def sell_cheap(self):
         cheap = [i for i in self.state["inventory"] if game.rarity_of(i) < 2]
         total = sum(game.sell(self.state, i) for i in cheap)
-        self.play("coin")
         self.done(f"Продано на {total} монет")
 
     def contract(self, rarity):
@@ -1244,9 +1066,7 @@ class CaseGame(App):
         else:
             if not mine:
                 box.add_widget(text("Скинов нет, открой кейс", 16, 60))
-            for n, item in enumerate(mine):
-                if n >= 40 and n not in self.stake:
-                    continue
+            for n, item in enumerate(mine[:40]):
                 card = self.skin_card(item, f"{game.value(item)} монет",
                                       lambda n=n: self.toggle_stake(n))
                 self.cards[n] = (card, item)
@@ -1310,7 +1130,6 @@ class CaseGame(App):
         self.save()
         self.busy = True
         self.info.text = "Крутим..."
-        self.play("spin")
         self.wheel.chance = chance
         self.wheel.angle = 0
         spin = Animation(angle=360 * 5 + 360 * roll, duration=4,
@@ -1331,7 +1150,7 @@ class CaseGame(App):
     # ---------- доход ----------
     def page_earn(self):
         s = self.state
-        big = Card(color=ORANGE, border=GOLD, action=self.click, sound="coin")
+        big = Card(color=ORANGE, border=GOLD, action=self.click)
         big.add_widget(emoji("click", 90))
         big.add_widget(text(f"КЛИК +{game.click_value(s)}", 36, 60, outline=2))
         self.content.add_widget(big)
@@ -1345,8 +1164,9 @@ class CaseGame(App):
 
     def click(self):
         game.click(self.state)
-        if game.check_achievements(self.state):
-            self.info.text = "Получено достижение!"
+        new = self.rewards()
+        if new:
+            self.info.text = new
         self.update_header()
 
     def buy(self, what):
@@ -1357,9 +1177,7 @@ class CaseGame(App):
         today = datetime.date.today()
         yesterday = today - datetime.timedelta(days=1)
         reward = game.daily_bonus(self.state, str(today), str(yesterday))
-        if reward:
-            self.play("level")
-        self.done(f"Бонус +{reward}, дней подряд: {self.state['streak']}"
+        self.done(f"Бонус +{reward}, серия: {self.state['streak']}"
                   if reward else "Сегодня бонус уже получен")
 
     # ---------- профиль ----------
@@ -1378,6 +1196,14 @@ class CaseGame(App):
             card.add_widget(text(title, 12, 20))
             stats.add_widget(card)
         box.add_widget(stats)
+        if s["history"]:
+            box.add_widget(text("Последние дропы", 22, 40, GOLD, 2))
+            last = grid(3, 100)
+            for item in s["history"][:12]:
+                last.add_widget(self.skin_card(item, f"{game.value(item)}"))
+            box.add_widget(last)
+        box.add_widget(text(f"Собрано наборов: {len(s['sets'])}/"
+                            f"{len(game.CASES)}", 16, 30, CYAN))
         box.add_widget(text("Достижения", 22, 40, GOLD, 2))
         for key, title, stat, need, reward in game.ACHIEVEMENTS:
             have = min(game.progress(s, stat), need)
@@ -1392,11 +1218,12 @@ class CaseGame(App):
             card.add_widget(bar)
             box.add_widget(card)
         box.add_widget(text(
-            "Шрифты: Montserrat, Comic Relief, OFL", 11, 30,
+            "Значки: Twemoji, CC-BY 4.0 · Шрифт: Fira Sans, OFL", 11, 30,
             (1, 1, 1, 0.5)))
 
     # ---------- время и сохранение ----------
     def tick(self, _):
+        game.refresh(self.state, datetime.date.today())
         if self.state["miner"]:
             self.state["coins"] += self.state["miner"] * 5
             if not self.busy and not self.loading:
@@ -1408,31 +1235,17 @@ class CaseGame(App):
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                raise ValueError("bad save")
-            self.state.update(data)
-        except OSError:
+                self.state.update(json.load(f))
+        except (OSError, ValueError):
             pass
-        except ValueError:
-            # повреждённый файл откладываем, чтобы не затереть его новым
-            os.replace(self.path, self.path + ".bad")
 
     def save(self):
-        # сначала во временный файл: сбой при записи не убьёт прогресс
-        temp = self.path + ".tmp"
-        with open(temp, "w", encoding="utf-8") as f:
+        with open(self.path, "w", encoding="utf-8") as f:
             json.dump(self.state, f)
-        os.replace(temp, self.path)
 
     def on_pause(self):
         self.save()
-        if self.sounds.get("music"):
-            self.sounds["music"].stop()
         return True
-
-    def on_resume(self):
-        self.play_music()
 
     def on_stop(self):
         self.save()
