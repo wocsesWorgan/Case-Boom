@@ -50,8 +50,23 @@ for n, line in enumerate(RAW.strip().splitlines()):
     name, price = line.split("|")
     CASES.append({
         "name": name, "price": int(price), "level": n + 1,
-        "odds": ODDS[n % len(ODDS)],
+        "odds": ODDS[n % len(ODDS)], "xp": 25 + 5 * n, "knife": False,
         "items": [f"{weapon} «{name}»" for weapon in WEAPONS],
+    })
+
+# ножевые кейсы: все 8 предметов это ножи (картинки в knives.png).
+# Добавляются только в конец: сохранения помнят номера кейсов.
+KNIVES = ["Бабочка", "Керамбит", "Танто", "Боуи",
+          "Штык-нож", "Кукри", "Тесак", "Катана"]
+FIRST_KNIFE = len(CASES)
+for n, (name, price, need, xp) in enumerate((
+        ("Рубин", 500, 2, 30), ("Сапфир", 1200, 4, 40),
+        ("Изумрудный клык", 2500, 6, 50), ("Градиент", 6000, 9, 70),
+        ("Тигриный зуб", 14000, 12, 90), ("Чёрный жемчуг", 30000, 16, 120))):
+    CASES.append({
+        "name": name, "price": price, "level": need,
+        "odds": ODDS[n % len(ODDS)], "xp": xp, "knife": True,
+        "items": [f"{knife} «{name}»" for knife in KNIVES],
     })
 
 # ключ, название, что считаем, сколько нужно, награда
@@ -84,13 +99,18 @@ def codes():
 def new_state():
     return {"coins": 1000, "inventory": [], "xp": 0, "opened": 0,
             "clicks": 0, "upgrades": 0, "contracts": 0, "power": 1,
-            "miner": 0, "found": [], "done": [], "bonus_day": "",
+            "miner": 0, "found": [], "done": [], "bonus_day": "", "music": True,
             "streak": 0, "tutorial": False, "sound": True,
             "mine_wins": 0, "battle_wins": 0, "mines": None}
 
 
 def level(s):
     return 1 + s["xp"] // 100
+
+
+def unlocked(s):
+    """Номера кейсов, доступных на текущем уровне."""
+    return [n for n, c in enumerate(CASES) if level(s) >= c["level"]]
 
 
 def name_of(item):
@@ -105,14 +125,22 @@ def value(item):
     return int(CASES[item[0]]["price"] * RARITY[rarity_of(item)][2])
 
 
-def add_item(s, case, rarity):
-    item = [case, random.choice(
+def random_item(case, rarity):
+    return [case, random.choice(
         [i for i, r in enumerate(SLOTS) if r == rarity])]
+
+
+def give(s, item):
+    """Кладёт предмет в инвентарь и отмечает его в коллекции."""
     s["inventory"].append(item)
     key = f"{item[0]}:{item[1]}"
     if key not in s["found"]:
         s["found"].append(key)
     return item
+
+
+def add_item(s, case, rarity):
+    return give(s, random_item(case, rarity))
 
 
 def roll_rarity(case):
@@ -126,7 +154,7 @@ def open_case(s, n):
     s["coins"] -= case["price"]
     s["opened"] += 1
     before = level(s)
-    s["xp"] += 25 + 5 * n
+    s["xp"] += case["xp"]
     s["coins"] += 100 * (level(s) - before)
     return add_item(s, n, roll_rarity(n))
 
@@ -270,10 +298,9 @@ def battle(s, n):
     if level(s) < case["level"] or s["coins"] < case["price"]:
         return None
     mine = open_case(s, n)
-    rolled = roll_rarity(n)
-    bot = [n, random.choice([i for i, r in enumerate(SLOTS) if r == rolled])]
+    bot = random_item(n, roll_rarity(n))
     if value(mine) > value(bot):
-        s["inventory"].append(bot)
+        give(s, bot)
         s["battle_wins"] += 1
         result = "win"
     elif value(mine) < value(bot):
@@ -309,9 +336,6 @@ def upgrader(s, stake, target):
     roll = random.random()
     won = roll < chance
     if won:
-        s["inventory"].append(list(target))
+        give(s, list(target))
         s["upgrades"] += 1
-        key = f"{target[0]}:{target[1]}"
-        if key not in s["found"]:
-            s["found"].append(key)
     return won, roll
