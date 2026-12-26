@@ -13,7 +13,8 @@ from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
 from kivy.core.text import LabelBase
 from kivy.core.window import Window
-from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
+from kivy.graphics import (Color, Ellipse, Line, PopMatrix, PushMatrix,
+                           Rectangle, Rotate, RoundedRectangle, Triangle)
 from kivy.graphics.texture import Texture
 from kivy.metrics import dp, sp
 from kivy.properties import NumericProperty
@@ -26,6 +27,7 @@ from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.stencilview import StencilView
+from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 
 import game
@@ -57,6 +59,20 @@ ORANGE = rgb("ff8a1f")
 PANEL = rgb("241a4a")
 DIM = rgb("2a2a3a")
 
+MULTIPLIERS = (1.75, 2, 3, 5, 10, 25)
+SPEEDS = ("Медленно", "Обычно", "Быстро", "Скип")
+# первый круг (сек), следующие, оборотов в первом, в следующих, пауза
+TIMES = ((8, 5.5, 6, 4, 1.8), (4.8, 3.2, 4, 3, 1.3), (1.6, 1.2, 2, 2, 0.7))
+
+
+def smooth(p):
+    """Мягкий разгон и долгое плавное торможение без рывков."""
+    a = 0.15
+    peak = 1 / (a / 2 + (1 - a) / 3)
+    if p < a:
+        return peak * p * p / (2 * a)
+    return peak * a / 2 + peak * (1 - a) / 3 * (1 - ((1 - p) / (1 - a)) ** 3)
+
 TUTORIAL = [
     ("menu", "Привет! Я Воксес. Начни с бесплатного кейса, а я покажу, "
              "что тут к чему."),
@@ -65,8 +81,9 @@ TUTORIAL = [
     ("case", "Внутри видно все скины и шансы. Жми «Открыть»."),
     ("mines", "Мины: выбери ставку и открывай клетки. Забери выигрыш "
               "раньше, чем попадёшь на мину."),
-    ("upgrade", "Апгрейдер: поставь до 3 скинов, выбери цель и крути "
-                "стрелку. Попала в зелёное, скин твой. Нет — ставка сгорает."),
+    ("upgrade", "Апгрейдер: выбери скин и цель. Белая дуга это шанс. "
+                "Зелёная внизу улучшает скин, спасает от промаха и крутит "
+                "дальше."),
     ("battle", "Батл: ты и бот открываете один кейс. Чей скин дороже, "
                "тот и победил."),
     ("items", "Твои скины. Нажми на скин: продать или улучшить."),
@@ -139,13 +156,25 @@ def text(value, size=16, height=None, color=(1, 1, 1, 1), outline=1.5):
     return label
 
 
+_icons = None
+
+
 def emoji(name, size=36):
+    """Значок из общей картинки ui.png (или скачанный при сборке)."""
+    global _icons
+    frame = dict(size_hint=(None, None), size=(dp(size), dp(size)),
+                 pos_hint={"center_x": 0.5, "center_y": 0.5})
+    if os.path.exists(local("ui.png")):
+        if _icons is None:
+            _icons = CoreImage(local("ui.png")).texture
+        n = sorted(game.ICONS).index(name)
+        region = _icons.get_region(n % 8 * 160,
+                                   _icons.height - (n // 8 + 1) * 160, 160, 160)
+        return Image(texture=region, fit_mode="contain", **frame)
     path = local("assets", game.ICONS[name] + ".png")
     if not os.path.exists(path):
         return Widget(size_hint=(None, None), size=(dp(size), dp(size)))
-    return Image(source=path, size_hint=(None, None),
-                 size=(dp(size), dp(size)), fit_mode="contain",
-                 pos_hint={"center_x": 0.5, "center_y": 0.5})
+    return Image(source=path, fit_mode="contain", **frame)
 
 
 def picture(texture, **kw):
@@ -289,32 +318,89 @@ class Roulette(StencilView):
 
 
 class Wheel(Widget):
-    """Круг апгрейда: зелёная дуга это шанс, стрелка показывает исход."""
+    """Круг апгрейда: белая дуга это шанс, зелёный значок внизу спасает."""
     angle = NumericProperty(0)
     chance = NumericProperty(0)
+    mood = NumericProperty(0)        # 0 обычный, 1 крутим, 2 победа, 3 мимо
 
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.bind(pos=self.paint, size=self.paint, angle=self.paint,
-                  chance=self.paint)
+        self.status = text("", 9, color=(0.75, 0.75, 0.85, 1))
+        self.middle = text("", 21, outline=1)
+        self.marks = [text(m, 7, color=(0.55, 0.55, 0.68, 1), outline=0)
+                      for m in ("100%", "50%", "50%")]
+        for w in [self.status, self.middle] + self.marks:
+            self.add_widget(w)
+        with self.canvas:
+            PushMatrix()
+            self.turn = Rotate(angle=0)
+            Color(*GOLD)
+            self.tip = Triangle()
+            self.tail = Triangle()
+            PopMatrix()
+        self.bind(pos=self.paint, size=self.paint, chance=self.paint,
+                  mood=self.paint, angle=self.rotate)
+
+    def rotate(self, *_):
+        self.turn.origin = (self.center_x, self.center_y)
+        self.turn.angle = -self.angle      # у Kivy угол против часовой
 
     def paint(self, *_):
         x, y = self.center_x, self.center_y
-        r = max(dp(20), min(self.width, self.height) / 2 - dp(14))
-        a = math.radians(self.angle % 360)
-        self.canvas.clear()
-        with self.canvas:
-            Color(*PANEL)
-            Line(circle=(x, y, r), width=dp(10))
+        r = max(dp(30), min(self.width, self.height) / 2 - dp(13))
+
+        def at(degrees, radius):     # по часовой стрелке от верха
+            a = math.radians(degrees)
+            return x + radius * math.sin(a), y + radius * math.cos(a)
+
+        main = {2: GREEN, 3: RED}.get(int(self.mood), (1, 1, 1, 1))
+        self.canvas.before.clear()
+        with self.canvas.before:
+            Color(0.07, 0.07, 0.15, 1)
+            Ellipse(pos=(x - r, y - r), size=(2 * r, 2 * r))
+            Color(1, 1, 1, 0.25)
+            for n in range(60):
+                Line(points=[*at(n * 6, r + dp(9)), *at(n * 6, r + dp(12))],
+                     width=dp(0.7))
+            Color(0.23, 0.23, 0.33, 1)
+            Line(circle=(x, y, r), width=dp(7))
             if self.chance:
-                Color(*GREEN)
-                Line(circle=(x, y, r, 0, 360 * self.chance), width=dp(10),
+                half = (self.chance + game.BONUS) * 180
+                Color(*main)
+                Line(circle=(x, y, r, 180 - half, 180 + half), width=dp(7),
                      cap="none")
-            Color(*GOLD)
-            Line(points=[x + (r - dp(24)) * math.sin(a),
-                         y + (r - dp(24)) * math.cos(a),
-                         x + (r + dp(13)) * math.sin(a),
-                         y + (r + dp(13)) * math.cos(a)], width=dp(3))
+            # зелёный значок с ножом
+            half = game.BONUS * 180
+            Color(*(DIM if self.mood == 3 else rgb("0f9d50")))
+            Line(circle=(x, y, r, 180 - half, 180 + half), width=dp(11),
+                 cap="none")
+            Color(1, 1, 1, 1)
+            bx, by = at(180, r)
+            Triangle(points=[bx - dp(1), by - dp(2), bx + dp(7), by + dp(7),
+                             bx + dp(3), by - dp(4)])
+            Line(points=[bx - dp(6), by - dp(7), bx, by - dp(1)], width=dp(1.8))
+        # жёлтая стрелка-лезвие смотрит вверх, дальше её крутит rotate
+        side = dp(3.5)
+        self.tip.points = [x, y + r + dp(13), x - side, y + r, x + side, y + r]
+        self.tail.points = [x, y + r - dp(15), x - side, y + r, x + side, y + r]
+        self.rotate()
+        self.middle.text = f"{self.chance:.2%}"
+        self.middle.color = main
+        total = self.chance
+        self.status.text = {1: "Крутим...", 2: "Апгрейд!",
+                            3: "Не получилось"}.get(int(self.mood), (
+                                "Выбери скин" if not total else
+                                "Высокий шанс" if total >= 0.5 else
+                                "Средний шанс" if total >= 0.2 else
+                                "Низкий шанс"))
+        places = [(self.status, x, y + dp(15)), (self.middle, x, y - dp(4)),
+                  (self.marks[0], x, y + r - dp(14)),
+                  (self.marks[1], x - r + dp(17), y),
+                  (self.marks[2], x + r - dp(17), y)]
+        for label, cx, cy in places:
+            label.size = (r * 1.7, dp(24))
+            label.text_size = label.size
+            label.pos = (cx - r * 0.85, cy - dp(12))
 
 
 class Loading(FloatLayout):
@@ -412,6 +498,7 @@ class CaseGame(App):
 
         self.ticks = 0
         Clock.schedule_interval(self.tick, 1)
+        Window.softinput_mode = "below_target"
         Window.bind(on_keyboard=self.on_key)
         self.render()
         return base
@@ -522,7 +609,6 @@ class CaseGame(App):
         box.add_widget(hero)
 
         tiles = grid(2, 92)
-        sound = "sound" if s["sound"] else "mute"
         done = sum(1 for q in game.QUESTS if q[0] in s["claimed"])
         for title, pic, color, action in (
                 ("Кейсы и ножи", "cases", BLUE, lambda: self.go("cases")),
@@ -537,7 +623,8 @@ class CaseGame(App):
                 ("Профиль", "profile", rgb("5a4a9a"),
                  lambda: self.go("profile")),
                 ("Обучение", "school", BLUE, self.start_tutorial),
-                ("Звук", sound, PURPLE, self.toggle_sound)):
+                ("Настройки", "settings", PURPLE,
+                 lambda: self.go("settings"))):
             tile = Card(color=color, action=action)
             tile.add_widget(emoji(pic, 42))
             tile.add_widget(text(title, 16, 26))
@@ -1036,12 +1123,24 @@ class CaseGame(App):
                     chosen.append(item)
                     break
         self.stake_items = chosen
-        self.wheel = Wheel(size_hint_y=None, height=dp(190))
-        self.content.add_widget(self.wheel)
-        self.odds_label = text("", 15, 44)
-        self.content.add_widget(self.odds_label)
-        self.spin_card = button("ПРОКАЧАТЬ", self.spin, DIM, 54, 20)
+        top = row(height=178)
+        side = dict(color=rgb("1a1a30"), padding=dp(3), spacing=0)
+        self.left_card = Card(size_hint_x=0.26, **side)
+        self.wheel = Wheel(size_hint_x=0.48)
+        self.right_card = Card(size_hint_x=0.26, **side)
+        for w in (self.left_card, self.wheel, self.right_card):
+            top.add_widget(w)
+        self.content.add_widget(top)
+        self.spin_card = button("УЛУЧШИТЬ", self.spin_or_skip, DIM, 46, 19)
+        self.spin_label = self.spin_card.children[0]
         self.content.add_widget(self.spin_card)
+        self.content.add_widget(row(*[
+            button(name, lambda n=n: self.set_speed(n),
+                   ORANGE if self.state["speed"] == n else DIM, 32, 12)
+            for n, name in enumerate(SPEEDS)], height=32))
+        self.content.add_widget(row(*[
+            button(f"x{m:g}", lambda m=m: self.pick_multiplier(m),
+                   rgb("2c2c48"), 32, 13) for m in MULTIPLIERS], height=32))
         self.content.add_widget(row(
             button(f"Что ставишь (до {game.MAX_STAKE})",
                    lambda: self.switch(False),
@@ -1088,13 +1187,58 @@ class CaseGame(App):
             card.paint()
         chance = game.upgrader_chance(self.stake_items, self.target)
         self.wheel.chance = chance
+        self.side(self.left_card, self.stake_items, "Твой скин")
+        self.side(self.right_card, [self.target] if self.target else [],
+                  "Цель")
         total = sum(game.value(i) for i in self.stake_items)
         goal = (f"{game.name_of(self.target)}: {game.value(self.target)}"
                 if self.target else "цель не выбрана")
-        self.odds_label.text = (f"Шанс {chance:.1%}  ·  ставка {total}\n"
-                                + goal)
         self.spin_card.color = GREEN if chance else DIM
         self.spin_card.paint()
+
+    def side(self, card, items, title):
+        """Большая карточка слева или справа от круга."""
+        card.clear_widgets()
+        if items:
+            best = max(items, key=game.value)
+            total = sum(game.value(i) for i in items)
+            card.border = rarity_color(best)
+            card.add_widget(text(f"{total}", 13, 20, GOLD))
+            card.add_widget(picture(skin_texture(best)))
+            more = f" +{len(items) - 1}" if len(items) > 1 else ""
+            card.add_widget(text(game.name_of(best) + more, 9, 30))
+            card.add_widget(text(f"Итого: {total}", 10, 20, CYAN))
+        else:
+            card.border = None
+            card.add_widget(text("?", 40))
+            card.add_widget(text(title, 10, 34, (0.6, 0.6, 0.75, 1)))
+        card.paint()
+
+    def pick_multiplier(self, m):
+        """Кнопки x2, x5...: сама подбирает цель подороже ставки."""
+        if self.busy or self.guide:
+            return
+        total = sum(game.value(i) for i in self.stake_items)
+        if not total:
+            self.info.text = "Сначала выбери свой скин"
+            return
+        found = [[c, i] for c in range(len(game.CASES)) for i in range(8)
+                 if game.value([c, i]) >= total * m]
+        if not found:
+            self.info.text = "Такого дорогого скина нет"
+            return
+        self.target = min(found, key=game.value)
+        self.info.text = ""
+        if self.picking_target:
+            self.render()
+        else:
+            self.refresh_upgrade()
+
+    def set_speed(self, n):
+        if not self.busy:
+            self.state["speed"] = n
+            self.save()
+            self.render()
 
     def switch(self, picking_target):
         if not self.busy:
@@ -1117,35 +1261,129 @@ class CaseGame(App):
             self.target = item
             self.refresh_upgrade()
 
+    def spin_or_skip(self):
+        if self.busy:
+            self.skip()
+        else:
+            self.spin()
+
     def spin(self):
         if self.busy or self.guide:
             return
-        stake, target = list(self.stake_items), self.target
-        chance = game.upgrader_chance(stake, target)
-        result = game.upgrader(self.state, stake, target)
-        if not result:
+        target = self.target
+        steps = game.upgrader(self.state, list(self.stake_items), target)
+        if not steps:
             self.info.text = "Выбери скины и цель дороже ставки"
             return
-        won, roll = result
-        self.save()
+        self.save()          # исход уже записан, выход из игры не спасёт ставку
         self.busy = True
-        self.info.text = "Крутим..."
-        self.wheel.chance = chance
-        self.wheel.angle = 0
-        spin = Animation(angle=360 * 5 + 360 * roll, duration=4,
-                         t="out_quart")
+        self.spin_steps, self.spin_target = steps, target
+        self.landed = False
+        self.next_event = None
+        self.info.text = ""
+        self.spin_label.text = "ПРОПУСТИТЬ"
+        self.spin_card.color = PANEL
+        self.spin_card.paint()
+        if self.state["speed"] == 3:
+            self.skip()
+        else:
+            self.run_step(0)
 
-        def finish(*_):
-            self.busy = False
-            self.stake, self.stake_items, self.target = [], [], None
-            self.play("win" if won else "fail")
-            self.done("Апгрейд удался!" if won
-                      else "Не повезло, ставка сгорела")
-            if won:
-                self.show_prize(target)
+    def run_step(self, n):
+        step = self.spin_steps[n]
+        wheel = self.wheel
+        first, later, turns1, turns2, pause = TIMES[self.state["speed"]]
+        wheel.mood = 1
+        wheel.chance = step["chance"]
+        wheel.angle %= 360
+        turns = turns1 if n == 0 else turns2
+        end = (wheel.angle + 360 * turns
+               + (step["roll"] * 360 - wheel.angle) % 360)
+        spin = Animation(angle=end, t=smooth, step=1 / 60,
+                         duration=first if n == 0 else later)
 
-        spin.bind(on_complete=finish)
-        spin.start(self.wheel)
+        def stopped(*_):
+            kind = step["kind"]
+            if kind in ("win", "lose"):
+                self.show_result()
+                return
+            if kind == "green":
+                self.play("gem")
+                self.side(self.left_card, step["stake"], "Твой скин")
+                wheel.chance = self.spin_steps[n + 1]["chance"]
+                what = ("Скин обновился!" if step["new"]
+                        else "Ставка под защитой")
+                self.info.text = f"ЗЕЛЁНАЯ! {what} Крутим дальше"
+            else:
+                self.play("tick")
+                self.info.text = "Мимо, но зелёная спасла!"
+            self.next_event = Clock.schedule_once(
+                lambda dt: self.run_step(n + 1), pause)
+
+        spin.bind(on_complete=stopped)
+        spin.start(wheel)
+
+    def skip(self):
+        """Сразу показывает конец прокрутки."""
+        if self.landed:
+            return
+        Animation.cancel_all(self.wheel)
+        if self.next_event:
+            self.next_event.cancel()
+        last = self.spin_steps[-1]
+        self.side(self.left_card, last["stake"], "Твой скин")
+        self.wheel.chance = last["chance"]
+        self.wheel.angle = last["roll"] * 360
+        self.show_result()
+
+    def show_result(self):
+        self.landed = True
+        won = self.spin_steps[-1]["kind"] == "win"
+        self.wheel.mood = 2 if won else 3
+        self.play("win" if won else "fail")
+        Clock.schedule_once(lambda dt: self.end_spin(won), 1.3)
+
+    def end_spin(self, won):
+        self.busy = False
+        target = self.spin_target
+        self.stake, self.stake_items = [], []
+        if won:
+            self.target = None
+        greens = sum(s["kind"] == "green" for s in self.spin_steps)
+        note = f"\nЗелёная выпала: {greens}" if greens else ""
+        self.done(("Апгрейд удался! А может ещё раз?" if won
+                   else "Не повезло, ставка сгорела") + note)
+        if won:
+            self.show_prize(target)
+
+    # ---------- настройки ----------
+    def page_settings(self):
+        box = self.scroll()
+        box.add_widget(text("НАСТРОЙКИ", 30, 50, GOLD, 3))
+        box.add_widget(text("Промокод", 20, 34, CYAN, 2))
+        self.promo = TextInput(
+            multiline=False, font_name="Roboto", font_size=sp(22),
+            size_hint_y=None, height=dp(52), halign="center",
+            hint_text="Введи промокод", keyboard_suggestions=False)
+        self.promo.bind(on_text_validate=lambda *_: self.redeem())
+        box.add_widget(self.promo)
+        box.add_widget(button("АКТИВИРОВАТЬ", self.redeem, GREEN, 56, 20))
+        box.add_widget(text(
+            f"Активировано: {len(self.state['promos'])} из "
+            f"{len(game.PROMOS)}", 14, 30))
+        box.add_widget(button(
+            "Звук: включён" if self.state["sound"] else "Звук: выключен",
+            self.toggle_sound, PURPLE))
+
+    def redeem(self):
+        reward = game.redeem(self.state, self.promo.text)
+        if reward:
+            self.play("win")
+            self.done(f"Промокод принят: +{reward} монет")
+        else:
+            self.play("fail")
+            self.info.text = ("Такого кода нет" if reward is None
+                              else "Этот код уже использован")
 
     # ---------- доход ----------
     def page_earn(self):

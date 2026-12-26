@@ -87,7 +87,7 @@ ICONS = {"cases": "1f4e6", "mines": "1f4a3", "battle": "2694",
          "menu": "1f3e0", "coin": "1fa99", "gem": "1f48e", "bomb": "1f4a3",
          "lock": "1f512", "school": "1f393", "sound": "1f50a",
          "mute": "1f507", "gift": "1f381", "trophy": "1f3c6",
-         "boom": "1f4a5", "upgrade": "2b06", "quests": "1f4dc", "click": "1f446", "fire": "1f525"}
+         "boom": "1f4a5", "settings": "2699", "upgrade": "2b06", "quests": "1f4dc", "click": "1f446", "fire": "1f525"}
 
 
 def codes():
@@ -102,7 +102,8 @@ def new_state():
             "mine_wins": 0, "battle_wins": 0, "mines": None,
             "free": 3, "tickets": 0, "pity": {}, "history": [], "sold": 0,
             "sets": [], "fast": False, "season": -1, "points": 0, "tier": 0,
-            "day": "", "base": {}, "week": "", "week_base": 0, "claimed": []}
+            "day": "", "base": {}, "week": "", "week_base": 0, "claimed": [],
+            "promos": [], "speed": 1}
 
 
 def level(s):
@@ -362,8 +363,29 @@ def upgrader_chance(stake, target):
     return min(0.8, total / value(target) * 0.9)
 
 
+# зелёная зона внизу круга: улучшает скин в ставке и даёт спасение
+BONUS = 0.08
+
+
+def better_skin(stake, target):
+    """Какой скин в ставке и на какой получше его заменить. None: некуда."""
+    n = max(range(len(stake)), key=lambda i: value(stake[i]))
+    old = value(stake[n])
+    limit = value(target) - (sum(value(i) for i in stake) - old)
+    found = [[c, i] for c in range(len(CASES)) for i in range(8)
+             if old < value([c, i]) < limit]
+    if not found:
+        return None
+    big = [item for item in found if value(item) >= old * 1.2]
+    return n, min(big or found, key=value)
+
+
 def upgrader(s, stake, target):
-    """Ставим до 3 скинов на один дорогой. None: нельзя, иначе (успех, бросок)."""
+    """Крутит до выигрыша или проигрыша. None: нельзя, иначе список бросков.
+
+    Каждый бросок: kind (green, saved, win, lose), roll (где встала стрелка,
+    0.5 это низ круга), chance и stake после броска.
+    """
     chance = upgrader_chance(stake, target)
     left = list(s["inventory"])
     for item in stake:
@@ -373,13 +395,51 @@ def upgrader(s, stake, target):
     if not chance or len(stake) > MAX_STAKE:
         return None
     s["inventory"] = left
-    roll = random.random()
-    won = roll < chance
-    if won:
-        s["inventory"].append(list(target))
-        s["upgrades"] += 1
-        remember(s, target)
-    return won, roll
+    stake = [list(i) for i in stake]
+    saved, steps = False, []
+    while True:
+        chance = upgrader_chance(stake, target)
+        roll = random.random()
+        off = abs(roll - 0.5)
+        new = None
+        if off < BONUS / 2:
+            kind, saved = "green", True
+            better = better_skin(stake, target)
+            if better:
+                n, new = better
+                stake[n] = new
+        elif off < (BONUS + chance) / 2:
+            kind = "win"
+            s["inventory"].append(list(target))
+            s["upgrades"] += 1
+            remember(s, target)
+        elif saved:
+            kind, saved = "saved", False
+        else:
+            kind = "lose"
+        steps.append({"kind": kind, "roll": roll, "chance": chance,
+                      "stake": [list(i) for i in stake], "new": new})
+        if kind in ("win", "lose"):
+            return steps
+
+
+# ---------- промокоды ----------
+PROMOS = ["кристал", "воксес", "эклипс", "лох", "толстый", "боря", "апрель",
+          "скин", "лана"]
+PROMO_REWARD = 15000
+
+
+def redeem(s, code):
+    """Возвращает награду, 0 если код уже использован, None если кода нет."""
+    code = code.strip().lower().replace("ё", "е")
+    code = {"кристалл": "кристал"}.get(code, code)
+    if code not in PROMOS:
+        return None
+    if code in s["promos"]:
+        return 0
+    s["promos"].append(code)
+    s["coins"] += PROMO_REWARD
+    return PROMO_REWARD
 
 
 # ---------- крафт: два одинаковых в один получше ----------
