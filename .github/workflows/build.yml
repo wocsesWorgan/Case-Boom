@@ -55,6 +55,8 @@ jobs:
 
       - name: Build APK
         run: |
+          echo "charset-normalizer==3.3.2" > constraints.txt
+          export PIP_CONSTRAINT="$PWD/constraints.txt"
           yes | buildozer android debug 2>&1 | tee build.log
           exit ${PIPESTATUS[1]}
 
